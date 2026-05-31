@@ -1,0 +1,127 @@
+use std::convert::Infallible;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
+    Json,
+};
+use chrono::Utc;
+use futures_core::Stream;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::error::AppError;
+use crate::models::{BidEvent, BidRequest, EntreeEnchere};
+use crate::state::AppState;
+
+/// `POST /encherir` — réception d'une enchère, insertion immédiate en mémoire.
+///
+/// Répond `202 Accepted` : l'enchère est en mémoire mais pas encore flushée sur
+/// disque. Une confirmation [`BidEvent::Received`] est poussée sur le canal SSE
+/// de l'enchérisseur s'il est connecté.
+pub async fn encherir(
+    State(state): State<AppState>,
+    Json(req): Json<BidRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    req.validate()?;
+
+    let seq = state.next_seq();
+    let timestamp = Utc::now();
+    let wallet = req.wallet.clone();
+    let entry = EntreeEnchere::from_request(req, timestamp, seq);
+    let (produit, montant) = (entry.produit, entry.montant);
+
+    state.insert_bid(entry);
+    state.notify(
+        &wallet,
+        BidEvent::Received {
+            produit,
+            montant,
+            timestamp,
+        },
+    );
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({ "status": "received", "timestamp": timestamp })),
+    ))
+}
+
+/// `GET /encheres/{produit}` — consultation des enchères d'un produit.
+///
+/// Milestone courant : renvoie les enchères en mémoire (vague en cours). Une fois
+/// le flush implémenté, lira l'historique des fichiers de vagues.
+pub async fn encheres(
+    State(state): State<AppState>,
+    Path(produit): Path<u64>,
+) -> impl IntoResponse {
+    Json(state.bids_for(produit))
+}
+
+/// `GET /gagnants` — diffusion des vainqueurs de la dernière vague clôturée.
+///
+/// Renvoie un snapshot du cache de vainqueurs (vide tant que le job de clôture
+/// n'est pas implémenté).
+pub async fn gagnants(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.winners())
+}
+
+/// `GET /status` — référentiel temporel du serveur, pour la synchronisation front/back.
+pub async fn status(State(state): State<AppState>) -> impl IntoResponse {
+    let now = Utc::now();
+    let started_at = state.started_at();
+    Json(json!({
+        "started_at": started_at,
+        "now": now,
+        "uptime_seconds": (now - started_at).num_seconds(),
+    }))
+}
+
+/// Paramètres de query de l'endpoint SSE.
+#[derive(Debug, Deserialize)]
+pub struct SseParams {
+    pub wallet: String,
+}
+
+/// Retire l'abonnement SSE du registre lorsque le stream est abandonné
+/// (déconnexion du client).
+struct SseGuard {
+    state: AppState,
+    wallet: String,
+}
+
+impl Drop for SseGuard {
+    fn drop(&mut self) {
+        self.state.unregister_sse(&self.wallet);
+    }
+}
+
+/// `GET /sse?wallet=...` — canal de confirmations d'enregistrement d'enchères.
+pub async fn sse(
+    State(state): State<AppState>,
+    Query(params): Query<SseParams>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let wallet = params.wallet;
+    let mut rx = state.register_sse(wallet.clone());
+    let guard = SseGuard {
+        state: state.clone(),
+        wallet,
+    };
+
+    let stream = async_stream::stream! {
+        // Le guard est déplacé dans le stream : sa destruction (fin de stream /
+        // déconnexion) désabonne le wallet du registre.
+        let _guard = guard;
+        while let Some(event) = rx.recv().await {
+            if let Ok(sse_event) = Event::default().json_data(event) {
+                yield Ok::<Event, Infallible>(sse_event);
+            }
+        }
+    };
+
+    Sse::new(stream).keep_alive(KeepAlive::new())
+}
