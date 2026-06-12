@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -37,6 +38,8 @@ pub struct AppState {
     wave: Arc<AtomicU64>,
     /// Montant vainqueur de la vague précédente par produit (seuil de filtrage).
     thresholds: Arc<DashMap<u64, u64>>,
+    /// Dossier des fichiers de vague, lu par la consultation `GET /encheres`.
+    data_dir: Arc<PathBuf>,
     started_at: DateTime<Utc>,
 }
 
@@ -51,6 +54,7 @@ impl AppState {
             seq: Arc::new(AtomicU64::new(0)),
             wave: Arc::new(AtomicU64::new(0)),
             thresholds: Arc::new(DashMap::new()),
+            data_dir: Arc::new(PathBuf::from("data")),
             started_at,
         }
     }
@@ -58,6 +62,17 @@ impl AppState {
     /// Instant de démarrage du serveur (minute pile).
     pub fn started_at(&self) -> DateTime<Utc> {
         self.started_at
+    }
+
+    /// Remplace le dossier des fichiers de vague (prod : `data/` ; tests : dossier isolé).
+    pub fn with_data_dir(mut self, data_dir: impl Into<PathBuf>) -> Self {
+        self.data_dir = Arc::new(data_dir.into());
+        self
+    }
+
+    /// Dossier des fichiers de vague lus par `GET /encheres`.
+    pub fn data_dir(&self) -> &Path {
+        self.data_dir.as_path()
     }
 
     /// Attribue le prochain numéro de séquence monotone (unique et croissant).

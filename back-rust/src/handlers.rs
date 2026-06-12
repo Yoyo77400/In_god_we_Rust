@@ -53,13 +53,51 @@ pub async fn encherir(
 
 /// `GET /encheres/{produit}` — consultation des enchères d'un produit.
 ///
-/// Milestone courant : renvoie les enchères en mémoire (vague en cours). Une fois
-/// le flush implémenté, lira l'historique des fichiers de vagues.
+/// Fusionne les enchères déjà flushées (fichiers de vague
+/// `data/produit_{produit}_vague_*.jsonl`) avec celles encore en mémoire (vague
+/// courante non flushée), triées par `seq`. Lecture best-effort : un fichier ou
+/// une ligne illisible est ignoré plutôt que de renvoyer une erreur 500.
 pub async fn encheres(
     State(state): State<AppState>,
     Path(produit): Path<u64>,
 ) -> impl IntoResponse {
-    Json(state.bids_for(produit))
+    let mut entries = read_wave_entries(state.data_dir(), produit).await;
+    entries.extend(state.bids_for(produit));
+    entries.sort_by_key(|entry| entry.seq);
+    Json(entries)
+}
+
+/// Lit les enchères flushées d'un produit depuis ses fichiers de vague.
+///
+/// Parcourt `data_dir` et concatène les entrées des fichiers
+/// `produit_{produit}_vague_*.jsonl`. Tolérant aux pannes de lecture : dossier
+/// absent → liste vide ; ligne corrompue → ignorée (la consultation ne doit
+/// jamais échouer à cause d'un fichier illisible).
+async fn read_wave_entries(data_dir: &std::path::Path, produit: u64) -> Vec<EntreeEnchere> {
+    let prefix = format!("produit_{produit}_vague_");
+    let mut dir = match tokio::fs::read_dir(data_dir).await {
+        Ok(dir) => dir,
+        Err(_) => return Vec::new(),
+    };
+
+    let mut entries = Vec::new();
+    while let Ok(Some(file)) = dir.next_entry().await {
+        let file_name = file.file_name();
+        let file_name = file_name.to_string_lossy();
+        if !file_name.starts_with(&prefix) || !file_name.ends_with(".jsonl") {
+            continue;
+        }
+        let Ok(content) = tokio::fs::read_to_string(file.path()).await else {
+            continue;
+        };
+        for line in content.lines() {
+            match serde_json::from_str::<EntreeEnchere>(line) {
+                Ok(entry) => entries.push(entry),
+                Err(err) => tracing::warn!(%err, "ligne de vague illisible, ignorée"),
+            }
+        }
+    }
+    entries
 }
 
 /// `GET /gagnants` — diffusion des vainqueurs de la dernière vague clôturée.

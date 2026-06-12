@@ -31,13 +31,10 @@ async fn main() {
     }
 
     let started_at = Utc::now();
-    let state = AppState::new(started_at);
+    let data_dir = PathBuf::from(DATA_DIR);
+    let state = AppState::new(started_at).with_data_dir(data_dir.clone());
 
-    tokio::spawn(run_flush_loop(
-        state.clone(),
-        PathBuf::from(DATA_DIR),
-        FLUSH_PERIOD,
-    ));
+    tokio::spawn(run_flush_loop(state.clone(), data_dir, FLUSH_PERIOD));
 
     let listener = TcpListener::bind(BIND_ADDR)
         .await
