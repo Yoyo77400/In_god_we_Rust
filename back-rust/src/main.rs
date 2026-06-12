@@ -1,7 +1,8 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{Timelike, Utc};
-use in_god_we_rust::{app, state::AppState};
+use in_god_we_rust::{app, flush::run_flush_loop, state::AppState};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -12,6 +13,10 @@ const ENV_SKIP_ALIGN: &str = "SKIP_MINUTE_ALIGN";
 const BIND_ADDR: &str = "0.0.0.0:3000";
 /// Nombre de nanosecondes dans une minute.
 const NANOS_PER_MINUTE: u64 = 60 * 1_000_000_000;
+/// Dossier des fichiers de vague.
+const DATA_DIR: &str = "data";
+/// Période du flush mémoire → fichiers de vague.
+const FLUSH_PERIOD: Duration = Duration::from_millis(100);
 
 #[tokio::main]
 async fn main() {
@@ -27,6 +32,13 @@ async fn main() {
 
     let started_at = Utc::now();
     let state = AppState::new(started_at);
+
+    tokio::spawn(run_flush_loop(
+        state.clone(),
+        PathBuf::from(DATA_DIR),
+        FLUSH_PERIOD,
+    ));
+
     let listener = TcpListener::bind(BIND_ADDR)
         .await
         .expect("bind du listener TCP");

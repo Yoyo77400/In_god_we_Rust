@@ -33,6 +33,10 @@ pub struct AppState {
     winners: Arc<RwLock<WinnerMap>>,
     sse: Arc<RwLock<SseRegistry>>,
     seq: Arc<AtomicU64>,
+    /// Indice de la vague courante (incrémenté par la clôture 10 s).
+    wave: Arc<AtomicU64>,
+    /// Montant vainqueur de la vague précédente par produit (seuil de filtrage).
+    thresholds: Arc<DashMap<u64, u64>>,
     started_at: DateTime<Utc>,
 }
 
@@ -45,6 +49,8 @@ impl AppState {
             winners: Arc::new(RwLock::new(HashMap::new())),
             sse: Arc::new(RwLock::new(HashMap::new())),
             seq: Arc::new(AtomicU64::new(0)),
+            wave: Arc::new(AtomicU64::new(0)),
+            thresholds: Arc::new(DashMap::new()),
             started_at,
         }
     }
@@ -61,6 +67,30 @@ impl AppState {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Indice de la vague courante (celle dans laquelle le flush écrit).
+    pub fn current_wave(&self) -> u64 {
+        self.wave.load(Ordering::Relaxed)
+    }
+
+    /// Passe à la vague suivante et renvoie le nouvel indice. Appelé par la clôture.
+    pub fn advance_wave(&self) -> u64 {
+        self.wave.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Montant vainqueur de la vague précédente pour un produit (0 si aucun).
+    /// Sert de seuil de filtrage à l'écriture lors du flush.
+    pub fn previous_winner_amount(&self, produit: u64) -> u64 {
+        self.thresholds
+            .get(&produit)
+            .map(|e| *e.value())
+            .unwrap_or(0)
+    }
+
+    /// Fixe le montant vainqueur de la vague précédente d'un produit. Appelé par la clôture.
+    pub fn set_previous_winner_amount(&self, produit: u64, montant: u64) {
+        self.thresholds.insert(produit, montant);
+    }
+
     /// Insère une enchère en mémoire. Chemin chaud : aucune I/O disque, verrou
     /// shardé par produit (pas de contention entre produits distincts).
     pub fn insert_bid(&self, entry: EntreeEnchere) {
@@ -73,6 +103,24 @@ impl AppState {
             .get(&produit)
             .map(|entry| entry.value().clone())
             .unwrap_or_default()
+    }
+
+    /// Vide la mémoire et renvoie, par produit, les enchères à flusher.
+    ///
+    /// Laisse des `Vec` vides en place (les clés produit sont conservées). Les
+    /// enchères arrivant pendant le drain seront capturées au flush suivant.
+    pub fn drain_bids(&self) -> Vec<(u64, Vec<EntreeEnchere>)> {
+        self.bids
+            .iter_mut()
+            .filter_map(|mut entry| {
+                let bids = std::mem::take(entry.value_mut());
+                if bids.is_empty() {
+                    None
+                } else {
+                    Some((*entry.key(), bids))
+                }
+            })
+            .collect()
     }
 
     /// Renvoie un snapshot de tous les vainqueurs courants.
@@ -177,8 +225,10 @@ mod tests {
             },
         );
 
-        let BidEvent::Received { produit, .. } = rx.recv().await.expect("évènement reçu");
-        assert_eq!(produit, 1);
+        match rx.recv().await.expect("évènement reçu") {
+            BidEvent::Received { produit, .. } => assert_eq!(produit, 1),
+            other => panic!("attendu Received, reçu {other:?}"),
+        }
     }
 
     #[test]

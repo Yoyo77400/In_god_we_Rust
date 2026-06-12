@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@theme {
+  --color-panel: #0f131b;
+  --color-panel-2: #151a24;
+  --color-panel-3: #1b2130;
+  --color-card: #0d1118;
+  --color-line: rgba(255, 255, 255, 0.08);
+  --color-line-strong: rgba(255, 255, 255, 0.16);
+  --color-foreground: #f7f9fc;
+  --color-muted: #9aa4b2;
+  --color-muted-2: #748092;
+  --color-accent: #2363ff;
+  --color-accent-2: #f0ff3d;
+  --color-success: #1dd47e;
+  --color-danger: #ff5b6a;
+  --color-warning: #ffbf47;
+  --color-verified: #4ea5ff;
+  --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.24);
+}
+
+/* ─── Base resets ─── */
+html, body, #__nuxt {
+  min-height: 100%;
+  margin: 0;
+  background:
+    radial-gradient(circle at top, rgba(53, 68, 110, 0.22), transparent 20%),
+    linear-gradient(180deg, #080b11 0%, #05070b 100%);
+  color: var(--color-foreground);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+body { overflow-x: hidden; color-scheme: dark; }
+a { color: inherit; text-decoration: none; }
+img { display: block; max-width: 100%; }
+button, input, select, textarea { font: inherit; }
+button { cursor: pointer; }
+
+/* ─── Font ─── */
+.ethnocentric { font-family: 'Ethnocentric', sans-serif; }
+
+/* ─── Reusable component classes ─── */
+.surface {
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-soft);
+}
+
+.surface--soft {
+  background: rgba(15, 19, 27, 0.84);
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+}
+
+.chip {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-muted);
+  transition: border-color 0.18s;
+}
+.chip:hover { border-color: var(--color-line-strong); }
+.chip--active {
+  color: var(--color-foreground);
+  background: var(--color-panel-3);
+  border-color: var(--color-line-strong);
+}
+
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--color-line);
+}
+
+.primary-btn, .secondary-btn, .ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--color-line);
+  transition: 0.18s ease;
+}
+.primary-btn {
+  color: white;
+  background: linear-gradient(180deg, #2e6dff 0%, #1850db 100%);
+  border-color: rgba(35, 99, 255, 0.44);
+}
+.primary-btn:hover { filter: brightness(1.08); }
+.primary-btn:disabled { opacity: 0.6; cursor: not-allowed; filter: none; }
+.secondary-btn { color: var(--color-foreground); background: var(--color-panel-3); }
+.secondary-btn:hover, .ghost-btn:hover { border-color: var(--color-line-strong); }
+.ghost-btn { color: var(--color-muted); background: transparent; }
+
+.input, .select {
+  width: 100%;
+  min-height: 42px;
+  border-radius: 10px;
+  border: 1px solid var(--color-line);
+  background: #0a0e15;
+  color: var(--color-foreground);
+  padding: 0 12px;
+}
+.input::placeholder { color: var(--color-muted-2); }
+
+/* ─── Scrollbar ─── */
+.scroll-x { overflow-x: auto; padding-bottom: 4px; }
+.scroll-x::-webkit-scrollbar { height: 8px; }
+.scroll-x::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 999px; }
+
+/* ─── Line clamp ─── */
+.line-clamp-1 {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

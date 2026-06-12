@@ -51,8 +51,11 @@ impl BidRequest {
     }
 }
 
-/// Enchère estampillée stockée en mémoire puis (à terme) flushée dans un fichier de vague.
-#[derive(Debug, Clone, Serialize)]
+/// Enchère estampillée stockée en mémoire puis flushée dans un fichier de vague.
+///
+/// `Deserialize` permet de relire les entrées depuis les fichiers de vague
+/// (consultation et détermination du vainqueur à venir).
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntreeEnchere {
     /// Numéro de séquence monotone attribué à la réception. Fait foi pour
     /// l'ordre des enchères, contrairement au `timestamp` (horloge murale, qui
@@ -80,8 +83,8 @@ impl EntreeEnchere {
 
 /// Évènement poussé sur le canal SSE d'un enchérisseur.
 ///
-/// Seul `Received` est émis dans ce milestone (à la réception en mémoire). Les
-/// variantes de flush et de clôture de vague seront ajoutées avec les jobs cron.
+/// `Received` est émis à la réception en mémoire, `Flushed` après l'écriture
+/// dans le fichier de vague. La variante de clôture viendra avec le cron 10 s.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum BidEvent {
@@ -90,6 +93,13 @@ pub enum BidEvent {
         produit: u64,
         montant: u64,
         timestamp: DateTime<Utc>,
+    },
+    /// L'enchère a été écrite dans le fichier de la vague courante (post-flush).
+    Flushed {
+        produit: u64,
+        montant: u64,
+        seq: u64,
+        wave: u64,
     },
 }
 

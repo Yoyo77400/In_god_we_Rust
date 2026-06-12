@@ -1,10 +1,11 @@
 //! Serveur d'enchères haute performance — partie backend.
 //!
-//! Ce milestone couvre la **réception des enchères en mémoire** et les **endpoints
-//! HTTP/SSE**. Le pipeline de flush (100 ms), de clôture de vague (10 s) et
-//! l'ancrage blockchain décrits dans le README sont hors périmètre ici.
+//! Couvre la **réception des enchères en mémoire**, les **endpoints HTTP/SSE**
+//! et le **flush périodique** (100 ms) vers les fichiers de vague. La clôture de
+//! vague (10 s) et l'ancrage blockchain (simulé fichier) sont à venir.
 
 pub mod error;
+pub mod flush;
 pub mod handlers;
 pub mod models;
 pub mod state;
