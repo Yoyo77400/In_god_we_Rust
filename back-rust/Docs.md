@@ -304,6 +304,14 @@ cargo fmt --check                           # format
 
 > **Validé manuellement par smoke-test** (le harness ne couvre pas le réseau réel) : pipeline complet réception → flush → fichier → SSE 2 phases, et drain mémoire visible sur `/encheres`. Le graceful shutdown (Ctrl-C) est aussi vérifié à la main.
 
+### Charge & résilience
+
+Banc de **tenue en charge** dédié — mode d'emploi complet dans [LOAD_TESTING.md](LOAD_TESTING.md) :
+
+- **Générateur `loadtest`** ([`src/bin/loadtest.rs`](src/bin/loadtest.rs)) : charge réseau tout-Rust (client HTTP/1.1 maison, zéro dépendance), scénarios `throughput` / `ramp` / `spike` / `mixed` / `soak` / `integrity` / `micro`, latences p50→p99.9, rapport JSON.
+- **Tests de résilience** ([`tests/resilience.rs`](tests/resilience.rs)) : invariants in-process (non-perte, `seq` unique/contigu, réactivité sous flood, SSE best-effort, surcharge, endurance). Lourds marqués `#[ignore]` (`cargo test --test resilience -- --ignored`).
+- **Runner** [`scripts/loadtest.ps1`](scripts/loadtest.ps1) : serveur + scénario + arrêt, en une commande.
+
 ---
 
 ## 10. Limitations connues
@@ -324,5 +332,5 @@ cargo fmt --check                           # format
 1. **Cron clôture 10 s** : hash du fichier de vague, détermination du vainqueur + **tie-break aléatoire sur `seq`**, `record_winner` + `set_previous_winner_amount`, ancrage blockchain **simulé fichier**, `advance_wave` (rotation).
 2. **Lecture des fichiers de vague** par `GET /encheres` (historique complet + transparence).
 3. **Gestion de surcharge** : erreur explicite aux clients + rebascule à la prochaine minute pile.
-4. **Flush final au shutdown** (anti-perte).
-5. **Tests de charge** + préparation soutenance.
+4. **Flush final au shutdown** (anti-perte). *(Fenêtre de perte confirmée par le banc — cf. [LOAD_TESTING.md §6](LOAD_TESTING.md).)*
+5. ~~**Tests de charge**~~ **livrés** — cf. [LOAD_TESTING.md](LOAD_TESTING.md). Reste : préparation soutenance (`tech-review-cards`).
