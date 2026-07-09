@@ -119,6 +119,13 @@ Invariant prouvé : `(visible après) − (visible avant) == acceptées`. La mes
 tolère un serveur non vide. Prérequis : vague 0 (pas de clôture) → seuil de filtrage 0,
 donc toute enchère `montant ≥ 1` est écrite.
 
+Verdict **bi-directionnel** (une perte ne peut pas être masquée par un sur-comptage) :
+`Δ == acceptées` → ✅ perte nulle ; `Δ < acceptées` → ❌ **perte** ; `Δ > acceptées` →
+⚠️ **sur-comptage** (enchère insérée côté serveur dont le `202` n'est pas revenu après un
+reset, puis re-postée : livraison *at-least-once*, pas de perte). Si un produit reste
+illisible malgré les reconnexions, le comptage est déclaré **indéterminé** plutôt que de
+rendre un faux verdict.
+
 ### `micro` — chemin chaud in-process (sans réseau)
 Isole le coût des structures partagées, sans bruit réseau.
 ```bash

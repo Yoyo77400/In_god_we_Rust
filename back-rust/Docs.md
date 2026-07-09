@@ -254,7 +254,7 @@ cargo clippy --all-targets -- -D warnings   # lint zéro warning
 cargo fmt --check                           # format
 ```
 
-**23 tests** : 17 unitaires (4 validation + 5 état + 8 flush) + 5 d'intégration + 1 doctest.
+Cœur serveur : **24 tests** — 17 unitaires (4 validation + 5 état + 8 flush) + 6 d'intégration + 1 doctest. `cargo test` exécute **en plus** le banc de charge (12 unitaires du générateur `loadtest` + 5 de résilience, dont 2 lourds `#[ignore]`), soit **41 tests** au total (cf. [§Charge & résilience](#charge--résilience)).
 
 ### Unitaires — [`src/models.rs`](src/models.rs) (validation)
 
@@ -297,6 +297,7 @@ cargo fmt --check                           # format
 | `enchere_postee_est_visible_sur_encheres` | POST puis `GET /encheres/{id}` renvoie l'enchère (état partagé entre requêtes). |
 | `encheres_produit_inconnu_retourne_tableau_vide` | `GET` produit inconnu → `200` + `[]`. |
 | `gagnants_vide_au_demarrage` | `GET /gagnants` → `200` + `[]`. |
+| `encheres_fusionne_fichiers_de_vague_et_memoire` | `GET /encheres` fusionne fichiers de vague + mémoire, triés par `seq` (pas de collision de préfixe produit). |
 
 ### Doctest — [`src/models.rs`](src/models.rs)
 
