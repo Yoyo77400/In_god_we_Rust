@@ -4,10 +4,12 @@
 //! et le **flush périodique** (100 ms) vers les fichiers de vague. La clôture de
 //! vague (10 s) et l'ancrage blockchain (simulé fichier) sont à venir.
 
+pub mod cloture;
 pub mod error;
 pub mod flush;
 pub mod handlers;
 pub mod models;
+pub mod rng;
 pub mod state;
 
 use axum::{

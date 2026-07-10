@@ -37,6 +37,8 @@ use std::{env, io};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use in_god_we_rust::rng::Rng;
+
 // ───────────────────────────── point d'entrée ─────────────────────────────
 
 #[tokio::main]
@@ -419,35 +421,8 @@ fn parse_content_length(head: &[u8]) -> Option<usize> {
     None
 }
 
-// ──────────────────────────────── PRNG ────────────────────────────────────
-
-/// xorshift64* — générateur déterministe et sans dépendance (pas de `getrandom`).
-/// Le déterminisme rend la charge reproductible d'une exécution à l'autre.
-struct Rng(u64);
-
-impl Rng {
-    fn seeded(seed: u64) -> Self {
-        // Évite l'état zéro (absorbant pour xorshift).
-        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
-    }
-
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.0 = x;
-        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        if bound == 0 {
-            0
-        } else {
-            self.next() % bound
-        }
-    }
-}
+// PRNG (`xorshift64*`) partagé avec la clôture : voir `crate::rng` (module lib).
+// Déterministe et sans dépendance → charge reproductible d'une exécution à l'autre.
 
 // ─────────────────────────── agrégats de charge ───────────────────────────
 
@@ -1659,16 +1634,6 @@ mod tests {
         assert_eq!(cli.scenario, "ramp");
         assert_eq!(cli.usize("connections", 0), 256);
         assert_eq!(cli.str("report", ""), "out.json");
-    }
-
-    #[test]
-    fn rng_est_deterministe_et_borne() {
-        let mut a = Rng::seeded(1);
-        let mut b = Rng::seeded(1);
-        assert_eq!(a.next(), b.next());
-        for _ in 0..1000 {
-            assert!(a.below(10) < 10);
-        }
     }
 
     #[test]
