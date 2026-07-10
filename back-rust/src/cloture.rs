@@ -150,12 +150,20 @@ pub async fn close_wave(state: &AppState, data_dir: &Path, budget: Duration) {
         state.set_previous_winner_amount(win.produit, win.montant);
     }
 
-    // 4. Ancrage : bloc chaîné au précédent (bloc écrit même à vide → chaîne
-    //    contiguë par vague).
-    let prev_hash = last_block_hash(data_dir).await;
+    // 4. Ancrage : bloc chaîné au dernier bloc valide (bloc écrit même à vide →
+    //    chaîne contiguë par vague).
+    let (prev_hash, ends_clean) = chain_tail(data_dir).await;
     let block = Block::seal(closing, Utc::now(), winners, prev_hash);
     match serde_json::to_string(&block) {
-        Ok(mut line) => {
+        Ok(json) => {
+            // Si la chaîne ne se terminait pas par un saut de ligne (écriture
+            // précédente interrompue), on isole la ligne tronquée sur sa propre
+            // ligne avant d'ajouter le nouveau bloc.
+            let mut line = String::new();
+            if !ends_clean {
+                line.push('\n');
+            }
+            line.push_str(&json);
             line.push('\n');
             let path = data_dir.join(CHAIN_FILE);
             if let Err(err) = append_bytes(&path, line.as_bytes()).await {
@@ -185,18 +193,30 @@ pub async fn close_wave(state: &AppState, data_dir: &Path, budget: Duration) {
     }
 }
 
-/// Vainqueur d'une vague : montant maximal, tie-break aléatoire à égalité.
+/// Vainqueur d'une vague, selon la spec (README §3, CLAUDE.md §3) :
 ///
-/// À plusieurs montants maximaux ex-æquo, le départage est un **tirage au sort**
-/// (jamais l'ordre d'arrivée : les `seq`/timestamps ne biaisent pas le choix).
-/// `seed` provient du hash du fichier → imprévisible avant la clôture, donc non
-/// manipulable par un enchérisseur, et reproductible pour l'audit.
+/// 1. le **montant le plus élevé** l'emporte ;
+/// 2. à égalité de montant, la **plus ancienne** (timestamp minimal) l'emporte ;
+/// 3. **tirage au sort uniquement** entre ex-æquo de *même montant ET même
+///    timestamp* — c'est le seul cas où l'ordre d'arrivée ne peut départager.
+///
+/// `seed` provient du hash du fichier → le tirage (cas 3) est imprévisible avant
+/// la clôture, donc non manipulable par un enchérisseur, et reproductible pour
+/// l'audit.
 pub fn determine_winner(entries: &[EntreeEnchere], seed: u64) -> Option<&EntreeEnchere> {
+    // 1. Montant maximal.
     let max = entries.iter().map(|e| e.montant).max()?;
-    let mut top = entries.iter().filter(|e| e.montant == max);
-    let first = top.next()?;
-    // Cas courant : un seul au sommet, pas de tirage.
-    let tied: Vec<&EntreeEnchere> = std::iter::once(first).chain(top).collect();
+    // 2. Parmi les ex-æquo de montant, le timestamp le plus ancien.
+    let earliest = entries
+        .iter()
+        .filter(|e| e.montant == max)
+        .map(|e| e.timestamp)
+        .min()?;
+    // 3. Tirage au sort seulement si plusieurs partagent montant max ET timestamp.
+    let tied: Vec<&EntreeEnchere> = entries
+        .iter()
+        .filter(|e| e.montant == max && e.timestamp == earliest)
+        .collect();
     if tied.len() == 1 {
         return Some(tied[0]);
     }
@@ -233,8 +253,19 @@ async fn wave_product_files(data_dir: &Path, wave: u64) -> Vec<(u64, PathBuf)> {
 
 /// Lit un fichier de vague : renvoie `(hash SHA-256 du fichier, entrées)`.
 /// Tolérant : lignes illisibles ignorées (le fichier reste hashé tel quel).
+///
+/// Une **erreur de lecture** (fichier listé mais illisible : verrou, panne)
+/// est **tracée** — on n'avale pas l'erreur silencieusement, sinon le vainqueur
+/// du produit disparaîtrait de l'ancrage sans le moindre diagnostic (les autres
+/// I/O du module tracent aussi leurs échecs).
 async fn read_wave_file(path: &Path) -> (String, Vec<EntreeEnchere>) {
-    let bytes = tokio::fs::read(path).await.unwrap_or_default();
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::error!(%err, ?path, "lecture du fichier de vague échouée à la clôture");
+            Vec::new()
+        }
+    };
     let file_hash = sha256_hex(&bytes);
     let entries = bytes
         .split(|&b| b == b'\n')
@@ -244,20 +275,29 @@ async fn read_wave_file(path: &Path) -> (String, Vec<EntreeEnchere>) {
     (file_hash, entries)
 }
 
-/// Hash du dernier bloc de la chaîne, ou [`GENESIS_HASH`] si la chaîne est vide
-/// ou illisible (démarrage, ou `data/` fraîchement vidé).
-async fn last_block_hash(data_dir: &Path) -> String {
+/// État de la queue de chaîne : `(hash du dernier bloc valide, fin propre)`.
+///
+/// - Le hash est celui du dernier bloc **parseable** (et non seulement de la
+///   dernière ligne) — une ligne de queue tronquée est ignorée au profit du
+///   dernier bloc valide, pour ne pas reforker la chaîne depuis la genèse.
+///   [`GENESIS_HASH`] si la chaîne est vide/illisible (démarrage, `data/` vidé).
+/// - `fin propre` = le fichier se termine par un saut de ligne (ou est vide).
+///   `false` signale une écriture précédente interrompue : l'appelant isolera la
+///   ligne tronquée avant d'ajouter le bloc suivant.
+async fn chain_tail(data_dir: &Path) -> (String, bool) {
     let path = data_dir.join(CHAIN_FILE);
     let Ok(bytes) = tokio::fs::read(&path).await else {
-        return GENESIS_HASH.to_string();
+        return (GENESIS_HASH.to_string(), true);
     };
-    bytes
+    let ends_clean = bytes.last().is_none_or(|&b| b == b'\n');
+    let hash = bytes
         .split(|&b| b == b'\n')
         .filter(|line| !line.is_empty())
-        .next_back()
-        .and_then(|line| serde_json::from_slice::<Block>(line).ok())
+        .rev()
+        .find_map(|line| serde_json::from_slice::<Block>(line).ok())
         .map(|block| block.hash)
-        .unwrap_or_else(|| GENESIS_HASH.to_string())
+        .unwrap_or_else(|| GENESIS_HASH.to_string());
+    (hash, ends_clean)
 }
 
 /// SHA-256 hexadécimal (minuscules) d'octets arbitraires.
@@ -329,6 +369,20 @@ mod tests {
         )
     }
 
+    /// Entrée à timestamp explicite (pour tester le départage par ancienneté et
+    /// le tirage au sort à montant + timestamp égaux).
+    fn entry_at(montant: u64, wallet: &str, seq: u64, ts: DateTime<Utc>) -> EntreeEnchere {
+        EntreeEnchere::from_request(
+            BidRequest {
+                wallet: wallet.into(),
+                produit: 1,
+                montant,
+            },
+            ts,
+            seq,
+        )
+    }
+
     /// Écrit un fichier de vague JSON Lines pour un produit.
     fn write_wave_file(dir: &Path, produit: u64, wave: u64, entries: &[EntreeEnchere]) {
         let mut body = String::new();
@@ -347,10 +401,12 @@ mod tests {
         let bytes = tokio::fs::read(dir.join(CHAIN_FILE))
             .await
             .unwrap_or_default();
+        // Tolérant aux lignes non-parseables (une queue tronquée peut coexister
+        // avec des blocs valides).
         bytes
             .split(|&b| b == b'\n')
             .filter(|l| !l.is_empty())
-            .map(|l| serde_json::from_slice::<Block>(l).unwrap())
+            .filter_map(|l| serde_json::from_slice::<Block>(l).ok())
             .collect()
     }
 
@@ -381,11 +437,25 @@ mod tests {
     }
 
     #[test]
+    fn winner_egalite_montant_prend_le_plus_ancien() {
+        // Même montant, timestamps distincts → la plus ancienne l'emporte, sans
+        // tirage au sort (donc indépendamment de la seed).
+        let t0 = Utc::now();
+        let t1 = t0 + chrono::Duration::milliseconds(5);
+        let entries = [entry_at(50, "tard", 1, t1), entry_at(50, "tot", 0, t0)];
+        for seed in [0, 42, 999, 12345] {
+            assert_eq!(determine_winner(&entries, seed).unwrap().wallet, "tot");
+        }
+    }
+
+    #[test]
     fn winner_tie_break_choisit_un_ex_aequo_et_est_deterministe_par_seed() {
+        // Tirage au sort UNIQUEMENT à montant ET timestamp égaux.
+        let ts = Utc::now();
         let entries = [
-            entry(1, 50, "a", 0),
-            entry(1, 50, "b", 1),
-            entry(1, 50, "c", 2),
+            entry_at(50, "a", 0, ts),
+            entry_at(50, "b", 1, ts),
+            entry_at(50, "c", 2, ts),
         ];
         // À seed égale, choix reproductible.
         let w1 = determine_winner(&entries, 12345).unwrap().wallet.clone();
@@ -399,7 +469,9 @@ mod tests {
 
     #[test]
     fn winner_tie_break_couvre_tous_les_ex_aequo() {
-        let entries = [entry(1, 50, "a", 0), entry(1, 50, "b", 1)];
+        // Montant ET timestamp égaux : les deux doivent pouvoir gagner.
+        let ts = Utc::now();
+        let entries = [entry_at(50, "a", 0, ts), entry_at(50, "b", 1, ts)];
         let mut seen = std::collections::HashSet::new();
         for seed in 0..64 {
             seen.insert(determine_winner(&entries, seed).unwrap().wallet.clone());
@@ -476,5 +548,27 @@ mod tests {
         assert!(chain[0].winners.is_empty());
         assert_eq!(chain[0].prev_hash, GENESIS_HASH);
         assert_eq!(state.current_wave(), 1);
+    }
+
+    #[tokio::test]
+    async fn close_wave_tolere_une_ligne_de_chaine_corrompue() {
+        let dir = TempDir::new();
+        let state = AppState::new(Utc::now());
+        // Chaîne existante : un bloc valide + une ligne de queue tronquée
+        // (écriture interrompue).
+        let block0 = Block::seal(0, Utc::now(), Vec::new(), GENESIS_HASH.to_string());
+        let mut chain = serde_json::to_string(&block0).unwrap();
+        chain.push('\n');
+        chain.push_str("{\"wave\":1,\"closed_at\":\"tronqu"); // ligne partielle
+        std::fs::write(dir.path().join(CHAIN_FILE), &chain).unwrap();
+        state.advance_wave(); // vague courante = 1
+
+        close_wave(&state, dir.path(), Duration::from_secs(10)).await;
+
+        // Le nouveau bloc chaîne au dernier bloc VALIDE (block0), pas à la genèse.
+        let blocks = read_chain(dir.path()).await;
+        let last = blocks.last().expect("au moins un bloc valide");
+        assert_eq!(last.prev_hash, block0.hash);
+        assert_ne!(last.prev_hash, GENESIS_HASH);
     }
 }

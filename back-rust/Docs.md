@@ -277,7 +277,7 @@ cargo clippy --all-targets -- -D warnings   # lint zéro warning
 cargo fmt --check                           # format
 ```
 
-Cœur serveur : **36 tests** — 29 unitaires (4 validation + 5 état + 8 flush + 3 rng + 9 clôture) + 6 d'intégration + 1 doctest. `cargo test` exécute **en plus** le banc de charge (11 unitaires du générateur `loadtest` + 5 de résilience, dont 2 lourds `#[ignore]`), soit **52 tests** au total (cf. [§Charge & résilience](#charge--résilience)).
+Cœur serveur : **38 tests** — 31 unitaires (4 validation + 5 état + 8 flush + 3 rng + 11 clôture) + 6 d'intégration + 1 doctest. `cargo test` exécute **en plus** le banc de charge (11 unitaires du générateur `loadtest` + 5 de résilience, dont 2 lourds `#[ignore]`), soit **54 tests** au total (cf. [§Charge & résilience](#charge--résilience)).
 
 ### Unitaires — [`src/models.rs`](src/models.rs) (validation)
 
@@ -318,12 +318,14 @@ Cœur serveur : **36 tests** — 29 unitaires (4 validation + 5 état + 8 flush 
 | `sha256_vecteur_connu` | `sha256_hex("abc")` = vecteur de test standard. |
 | `winner_prend_le_montant_max` | Vainqueur = montant le plus élevé. |
 | `winner_vide_est_none` | Aucune entrée → pas de vainqueur. |
-| `winner_tie_break_choisit_un_ex_aequo_et_est_deterministe_par_seed` | Égalité → un ex-æquo, reproductible à seed égale. |
+| `winner_egalite_montant_prend_le_plus_ancien` | Montant égal, timestamps distincts → la plus ancienne gagne (sans tirage). |
+| `winner_tie_break_choisit_un_ex_aequo_et_est_deterministe_par_seed` | Montant **et** timestamp égaux → tirage reproductible à seed égale. |
 | `winner_tie_break_couvre_tous_les_ex_aequo` | Sur plusieurs seeds, chaque ex-æquo peut gagner (équité). |
 | `block_verify_detecte_alteration` | `Block::verify()` détecte un champ altéré. |
 | `close_wave_determine_ancre_et_tourne` | Vainqueur diffusé + seuil posé + bloc chaîné à la genèse + rotation. |
 | `close_wave_chaine_les_blocs` | `bloc[n].prev_hash == bloc[n-1].hash` ; vague vide → bloc à vide. |
 | `close_wave_sans_fichier_ecrit_un_bloc_vide` | Clôture sans enchère → bloc vide + rotation. |
+| `close_wave_tolere_une_ligne_de_chaine_corrompue` | Ligne de queue tronquée ignorée : le nouveau bloc chaîne au dernier bloc valide. |
 | `rng::*` | PRNG déterministe, borné, `below(0)` sûr, seeds distinctes divergent. |
 
 ### Intégration — [`tests/api.rs`](tests/api.rs) (via `tower::oneshot`, sans socket réseau)
@@ -357,6 +359,7 @@ Banc de **tenue en charge** dédié — mode d'emploi complet dans [LOAD_TESTING
 
 - **Dérive de la clôture sous saturation** : la clôture partageant la timeline du flush, un `flush_once` lent (runtime saturé) retarde le tick de clôture (dérive mesurée ~3–8 s au banc). Attendu : c'est le régime de **surcharge**, traité par le milestone #3 (le `WARN` de dépassement de budget est le signal d'entrée). Hors saturation, la clôture fire à ± un tick de flush.
 - **Chaîne `chain.jsonl` non bornée** : un bloc par vague (10 s), écrit même à vide → croissance linéaire dans le temps. Acceptable pour un projet de cours ; une purge/rotation serait à prévoir pour un run long.
+- **Pas de reprise d'état au redémarrage** : `wave` repart à 0 (`AtomicU64::new(0)`) et `data/` n'est pas purgé → un redémarrage sur un `data/` peuplé ré-append aux fichiers `_vague_0` du run précédent et recalcule des vainqueurs sur des enchères périmées. Le run est conçu comme **éphémère** (lancer avec `-Fresh` / `data/` vide). Une reprise (relire `wave` + tail de `chain.jsonl`) serait nécessaire pour la persistance inter-runs.
 - **Relecture du fichier de vague à la clôture** : `read_wave_file` charge le fichier entier en mémoire pour hash + vainqueur. Borné par la taille d'une vague (10 s) ; un hash/vainqueur incrémental au flush l'éviterait.
 - **Pas de flush final à l'arrêt** : les enchères reçues dans les < 100 ms précédant un Ctrl-C (encore en mémoire) sont perdues. Un flush de fin de shutdown est à prévoir.
 - **Clés produit vides persistantes** : `drain_bids` laisse des `Vec` vides ; les clés s'accumulent (borné par le catalogue produits).
