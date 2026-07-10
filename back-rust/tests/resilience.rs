@@ -24,11 +24,31 @@ use axum::{
     http::{Request, StatusCode},
 };
 use chrono::Utc;
-use in_god_we_rust::{app, flush::run_flush_loop, models::EntreeEnchere, state::AppState};
+use in_god_we_rust::{app, flush::run_pipeline_loop, models::EntreeEnchere, state::AppState};
 use serde_json::json;
 use tower::util::ServiceExt;
 
 // ─────────────────────────────── utilitaires ──────────────────────────────
+
+/// Période de vague « désactivée » : bien plus longue que n'importe quel test.
+/// Ces tests exercent le **flush seul** ; laisser la clôture se déclencher
+/// poserait un seuil de filtrage et fausserait les invariants de non-perte.
+const NO_CLOSURE: Duration = Duration::from_secs(86_400);
+
+/// Spawn la boucle pipeline en mode flush-only (clôture désactivée via [`NO_CLOSURE`]).
+fn spawn_flush(
+    state: AppState,
+    dir: PathBuf,
+    flush_period: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(run_pipeline_loop(
+        state,
+        dir,
+        flush_period,
+        NO_CLOSURE,
+        Utc::now(),
+    ))
+}
 
 /// Dossier temporaire isolé par test, auto-nettoyé à la destruction.
 struct TempDir {
@@ -115,11 +135,11 @@ async fn flood_ne_perd_aucune_enchere_et_seq_reste_integre() {
 
     let dir = TempDir::new();
     let state = AppState::new(Utc::now()).with_data_dir(dir.path().to_path_buf());
-    let flush = tokio::spawn(run_flush_loop(
+    let flush = spawn_flush(
         state.clone(),
         dir.path().to_path_buf(),
         Duration::from_millis(20),
-    ));
+    );
 
     let router = app(state.clone());
     let mut handles = Vec::with_capacity(N as usize);
@@ -175,11 +195,11 @@ async fn serveur_reste_reactif_pendant_un_flood() {
 
     let dir = TempDir::new();
     let state = AppState::new(Utc::now()).with_data_dir(dir.path().to_path_buf());
-    let flush = tokio::spawn(run_flush_loop(
+    let flush = spawn_flush(
         state.clone(),
         dir.path().to_path_buf(),
         Duration::from_millis(50),
-    ));
+    );
     let router = app(state.clone());
 
     // Flood d'écritures en tâche de fond.
@@ -263,11 +283,11 @@ async fn surcharge_flush_reste_stable_et_finit_par_drainer() {
 
     let dir = TempDir::new();
     let state = AppState::new(Utc::now()).with_data_dir(dir.path().to_path_buf());
-    let flush = tokio::spawn(run_flush_loop(
+    let flush = spawn_flush(
         state.clone(),
         dir.path().to_path_buf(),
         Duration::from_millis(100),
-    ));
+    );
 
     // Burst d'insertions directes, plus rapide que le flush ne peut écrire.
     let per_thread = N / 8;
@@ -341,11 +361,11 @@ async fn soak_backlog_reste_borne() {
 
     let dir = TempDir::new();
     let state = AppState::new(Utc::now()).with_data_dir(dir.path().to_path_buf());
-    let flush = tokio::spawn(run_flush_loop(
+    let flush = spawn_flush(
         state.clone(),
         dir.path().to_path_buf(),
         Duration::from_millis(50),
-    ));
+    );
 
     // Producteur : insère par lots avec une micro-pause pour laisser le flush suivre.
     let producer_state = state.clone();

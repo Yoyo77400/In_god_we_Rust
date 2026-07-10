@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use tokio::time::MissedTickBehavior;
@@ -15,23 +16,42 @@ use tokio::time::MissedTickBehavior;
 use crate::models::{BidEvent, EntreeEnchere};
 use crate::state::AppState;
 
-/// Boucle de flush. Draine la mémoire vers les fichiers de vague toutes les `period`.
+/// Boucle du pipeline : flush périodique **et** clôture de vague, sur une seule
+/// timeline (à `flush_period`, on flushe ; toutes les `wave_period`, on clôture).
 ///
-/// `MissedTickBehavior::Skip` : si un flush dépasse la période, le tick manqué
-/// est abandonné (pas de rafale de rattrapage) — cohérent avec la sémantique de
-/// surcharge du projet.
-pub async fn run_flush_loop(state: AppState, data_dir: PathBuf, period: Duration) {
+/// Piloter les deux dans la même boucle évite toute course à la frontière de
+/// vague : le flush de la vague qui se ferme est terminé avant qu'on lise ses
+/// fichiers, et la rotation (`advance_wave`) précède le flush suivant.
+///
+/// `MissedTickBehavior::Skip` : si un tick déborde, le tick manqué est abandonné
+/// (pas de rafale de rattrapage) — cohérent avec la sémantique de surcharge.
+pub async fn run_pipeline_loop(
+    state: AppState,
+    data_dir: PathBuf,
+    flush_period: Duration,
+    wave_period: Duration,
+    started_at: DateTime<Utc>,
+) {
     if let Err(err) = tokio::fs::create_dir_all(&data_dir).await {
         tracing::error!(%err, ?data_dir, "création du dossier de données impossible");
         return;
     }
 
-    let mut ticker = tokio::time::interval(period);
+    let mut ticker = tokio::time::interval(flush_period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    // Échéances de clôture alignées sur la minute pile : `started_at + k·wave_period`.
+    let wave_step = chrono::Duration::from_std(wave_period)
+        .expect("wave_period convertible en chrono::Duration");
+    let mut next_closure = started_at + wave_step;
 
     loop {
         ticker.tick().await;
-        flush_once(&state, &data_dir, period).await;
+        flush_once(&state, &data_dir, flush_period).await;
+        if Utc::now() >= next_closure {
+            crate::cloture::close_wave(&state, &data_dir, wave_period).await;
+            next_closure += wave_step;
+        }
     }
 }
 
@@ -127,7 +147,7 @@ async fn flush_product(
 }
 
 /// Ajoute des octets en fin de fichier, en le créant au besoin.
-async fn append_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) async fn append_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
